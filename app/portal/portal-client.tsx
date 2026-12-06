@@ -8,17 +8,19 @@ import AssistantView from "./assistant-view";
 import OperationView from "./operation-view";
 import InvoicesView from "./invoices-view";
 import AgendaView from "./agenda-view";
+import SubscriptionView from "./subscription-view";
 
 type Role = "superowner" | "owner" | "admin" | "technician";
 type Profile = { id: number; name: string; email: string; role: "owner" | "admin" | "technician"; company: string; status: string };
 
-const menuBase = [["Dashboard","⌂"],["Operación","⚙"],["Agenda","◷"],["Asistente técnico","✦"],["Productos y servicios","◆"],["Cotizaciones","◫"],["Pedidos","▣"],["Facturación","▧"],["Gastos","$"]];
+const menuBase = [["Dashboard","⌂"],["Operación","⚙"],["Agenda","◷"],["Asistente técnico","✦"],["Productos y servicios","◆"],["Cotizaciones","◫"],["Pedidos","▣"],["Facturación","▧"],["Gastos","$"],["Mi suscripción","◉"]];
 
 export default function PortalClient({ email, name, role, company }: { email: string; name: string; role: Role; company: string }) {
   const [tab, setTab] = useState("Dashboard");
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [notice, setNotice] = useState("");
   const [collapsed, setCollapsed] = useState(false);
+  const [subscriptionState,setSubscriptionState]=useState<"active"|"grace"|"restricted">("active");
   const fullMenu = [...menuBase.slice(0,3), ["Empresas","▦"], ...menuBase.slice(3), ["Configuraciones","◈"], ["Usuarios y permisos","♙"]];
   const menu = role === "superowner" || role === "owner" ? fullMenu : menuBase;
   const roleLabel = role === "superowner" ? "Superpropietario" : role === "owner" ? "Propietario" : role === "admin" ? "Administrador" : role === "technician" ? "Técnico" : "Acceso pendiente";
@@ -28,7 +30,7 @@ export default function PortalClient({ email, name, role, company }: { email: st
     const response = await fetch("/api/profiles");
     if (response.ok) setProfiles((await response.json()).profiles);
   };
-  useEffect(() => { loadProfiles(); setCollapsed(localStorage.getItem("jd-sidebar-collapsed") === "true");const requested=new URLSearchParams(window.location.search).get("tab");if(requested&&menu.some(item=>item[0]===requested))setTab(requested); }, []);
+  useEffect(() => { loadProfiles();fetch("/api/subscription").then(r=>r.json()).then(d=>setSubscriptionState(d.subscription?.state||"active")).catch(()=>{});setCollapsed(localStorage.getItem("jd-sidebar-collapsed") === "true");const requested=new URLSearchParams(window.location.search).get("tab");if(requested&&menu.some(item=>item[0]===requested))setTab(requested); }, []);
   const toggleSidebar = () => setCollapsed(value => { const next = !value; localStorage.setItem("jd-sidebar-collapsed", String(next)); return next; });
 
   const createProfile = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -41,7 +43,7 @@ export default function PortalClient({ email, name, role, company }: { email: st
   };
 
   return <div className={`owner-portal ${collapsed ? "sidebar-collapsed" : ""}`}><aside className="owner-sidebar"><button className="sidebar-toggle" onClick={toggleSidebar} aria-label={collapsed ? "Expandir menú" : "Contraer menú"} title={collapsed ? "Expandir menú" : "Contraer menú"}>{collapsed ? "›" : "‹"}</button><a href="/" className="owner-logo"><img src="/brand/jd-soluciones-logo.png" alt="JD Soluciones Biomédicas" /></a><div className="account-chip"><span>{name.slice(0,2).toUpperCase()}</span><div><b>{name}</b><small>{roleLabel}</small></div></div><nav>{menu.map(item => <button key={item[0]} title={collapsed ? item[0] : undefined} className={tab === item[0] ? "active" : ""} onClick={() => setTab(item[0])}><i>{item[1]}</i><span>{item[0]}</span></button>)}</nav><div className="owner-id"><small>CUENTA ACTIVA</small><b>{email}</b></div><a className="portal-exit" href="/api/auth/logout">Cerrar sesión</a></aside>
-    <main className="owner-main"><header><div><small>PORTAL DE {company.toUpperCase()}</small><h1>{tab}</h1></div><div className="role-badge">◆ {roleLabel}</div></header><section className="owner-content">{tab === "Dashboard" && <Dashboard name={name} role={roleLabel} />}{tab === "Operación" && <OperationView/>}{tab === "Agenda" && <AgendaView/>}{tab === "Facturación" && <InvoicesView/>}{tab === "Asistente técnico" && <AssistantView />}{tab === "Productos y servicios" && <ProductsView />}{tab === "Cotizaciones" && <QuotationsView />}{tab === "Pedidos" && <OrdersView />}{tab === "Gastos" && <ExpensesView />}{tab === "Empresas" && <CompaniesView />}{tab === "Configuraciones" && <SettingsView />}{tab === "Usuarios y permisos" && <Permissions role={role} profiles={profiles} createProfile={createProfile} />}</section></main>{notice && <div className="portal-toast">✓ {notice}<button onClick={() => setNotice("")}>×</button></div>}</div>;
+    <main className="owner-main"><header><div><small>PORTAL DE {company.toUpperCase()}</small><h1>{tab}</h1></div><div className="role-badge">◆ {roleLabel}</div></header>{subscriptionState==="restricted"&&<button className="global-subscription-warning" onClick={()=>setTab("Mi suscripción")}><b>Servicio temporalmente restringido por pago pendiente</b><span>Consulta disponible · Ir a Mi suscripción →</span></button>}<section className="owner-content">{tab === "Dashboard" && <Dashboard name={name} role={roleLabel} />}{tab === "Operación" && <OperationView/>}{tab === "Agenda" && <AgendaView restricted={subscriptionState==="restricted"}/>} {tab === "Facturación" && <InvoicesView restricted={subscriptionState==="restricted"}/>} {tab === "Asistente técnico" && <AssistantView restricted={subscriptionState==="restricted"}/>} {tab === "Productos y servicios" && <ProductsView />}{tab === "Cotizaciones" && <QuotationsView />}{tab === "Pedidos" && <OrdersView />}{tab === "Gastos" && <ExpensesView />}{tab === "Empresas" && <CompaniesView restricted={subscriptionState==="restricted"}/>} {tab === "Mi suscripción" && <SubscriptionView/>}{tab === "Configuraciones" && <SettingsView />}{tab === "Usuarios y permisos" && <Permissions role={role} profiles={profiles} createProfile={createProfile} />}</section></main>{notice && <div className="portal-toast">✓ {notice}<button onClick={() => setNotice("")}>×</button></div>}</div>;
 }
 
 function Dashboard({ name, role }: { name: string; role: string }) {

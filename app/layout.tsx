@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import "./assistant-images.css";
+import "./subscription.css";
 
 export const metadata: Metadata = {
   title: "JD Soluciones Biomédicas | Tecnología para ópticas",

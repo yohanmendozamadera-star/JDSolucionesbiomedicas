@@ -1,9 +1,11 @@
 import { insertRow, selectRows, updateRows } from "../../../db/supabase";
 import { getSessionUser } from "../../app-auth";
 import { putFile } from "../../../db/file-storage";
+import { subscriptionErrorResponse, subscriptionWriteAllowed } from "../../../db/subscription";
 
 export async function POST(request: Request) {
-  if (!await getSessionUser()) return Response.json({ error: "No autorizado" }, { status: 401 });
+  const user=await getSessionUser();if (!user) return Response.json({ error: "No autorizado" }, { status: 401 });
+  if(!(await subscriptionWriteAllowed(user,"companies")).allowed)return subscriptionErrorResponse();
   const form = await request.formData();
   const body = Object.fromEntries(form);
   if (!body.companyId || !body.name) return Response.json({ error: "Selecciona la empresa e indica el nombre del equipo." }, { status: 400 });

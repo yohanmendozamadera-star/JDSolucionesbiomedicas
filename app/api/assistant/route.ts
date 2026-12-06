@@ -2,6 +2,7 @@ import { getSessionUser } from "../../app-auth";
 import { insertRow, selectRows, updateRows } from "../../../db/supabase";
 import { putFile } from "../../../db/file-storage";
 import { actionSummary, cleanPayload, executeAdminAction, interpretAdmin, isAdminRequest, readAdminAction } from "./admin-actions";
+import { subscriptionErrorResponse, subscriptionWriteAllowed } from "../../../db/subscription";
 
 const nullableString={type:["string","null"]},nullableInteger={type:["integer","null"]},nullableNumber={type:["number","null"]},nullableBoolean={type:["boolean","null"]};
 const calibrationKeys=["base","up","down","error","tolerance","verification","reference","refUp","refDown","refError","refTolerance","refVerification"];
@@ -107,7 +108,8 @@ async function persistReport(conversation:any,draft:any,status:"pending"|"comple
 
 export async function POST(request:Request){
   try{
-    const user=await requireUser(),multipart=request.headers.get("content-type")?.includes("multipart/form-data"),body:any=multipart?await request.formData():await request.json(),action=safe(multipart?body.get("action"):body.action);
+    const user=await requireUser(),multipart=request.headers.get("content-type")?.includes("multipart/form-data"),body:any=multipart?await request.formData():await request.json(),action=safe(multipart?body.get("action"):body.action),restricted=!(await subscriptionWriteAllowed(user,"assistant")).allowed;
+    if(restricted&&["image","confirmCalibration","discardCalibration","confirmAdmin","cancelAdmin","save","finalize"].includes(action))return subscriptionErrorResponse();
     if(action==="create"){
       const conversation=await insertRow<Record<string,any>>("assistant_conversations",{code:`CHAT-${Date.now().toString(36).toUpperCase()}`,title:"Nuevo reporte de servicio",createdBy:Number(user.id),draft:{}});
       const greeting="Hola. Cuéntame para qué empresa y equipo realizaste el servicio; iré organizando el reporte contigo.";
@@ -167,6 +169,7 @@ export async function POST(request:Request){
         const interpreted=await interpretAdmin(content,currentAdmin),payload={...(currentAdmin?.payload||{}),...cleanPayload(interpreted.payload)},intent=interpreted.intent==="none"?(currentAdmin?.intent||"none"):interpreted.intent,draft={...(result.conversation.draft||{})};
         const readResult=await readAdminAction(intent,payload,result.conversation,user);
         if(readResult){delete draft.pendingAdminDraft;draft.lastResultLink=readResult.link||null;await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:readResult.message});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:readResult.message,link:readResult.link})}
+        if(restricted)return subscriptionErrorResponse();
         let reply=interpreted.assistantReply;
         if(interpreted.readyToConfirm){const summary=actionSummary(intent,payload);draft.pendingAction={intent,payload,summary};delete draft.pendingAdminDraft;reply+=`\n\nVista previa:\n${summary}\n\nConfirma la acción desde la tarjeta lateral.`}else draft.pendingAdminDraft={intent,payload};
         await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply});
@@ -176,6 +179,7 @@ export async function POST(request:Request){
       const ai=await askOpenAI(result.conversation,allMessages,catalog),newFields=Object.fromEntries(Object.entries(ai.draft||{}).filter(([,value])=>value!==null&&value!=="")),draft={...(result.conversation.draft||{}),...newFields,...(ai.companyId?{companyId:ai.companyId}:{}),...(ai.equipmentId?{equipmentId:ai.equipmentId}:{})};
       let reply=ai.assistantReply,report:any=null,status="open";
       if(wantsDraftSave(content)||wantsFinalize(content)){
+        if(restricted)return subscriptionErrorResponse();
         report=await persistReport(result.conversation,draft,wantsFinalize(content)?"completed":"pending");status=wantsFinalize(content)?"completed":"draft";
         reply+=wantsFinalize(content)?`\n\nReporte ${report.code} finalizado correctamente.`:`\n\nBorrador ${report.code} guardado correctamente. Ya aparece en el historial del equipo y puedes abrir su PDF.`;
       }

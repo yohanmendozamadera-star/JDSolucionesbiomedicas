@@ -1,11 +1,14 @@
 import { getSessionUser } from "../../app-auth";
 import { readLocalEquipmentConfig, slug, writeLocalEquipmentConfig } from "../../../db/local-equipment-config";
+import { subscriptionErrorResponse, subscriptionWriteAllowed } from "../../../db/subscription";
 
 export const runtime="nodejs";
 export async function GET(){if(!await getSessionUser())return Response.json({error:"No autorizado"},{status:401});return Response.json(await readLocalEquipmentConfig())}
 export async function POST(request:Request){
  const user=await getSessionUser();if(!user)return Response.json({error:"No autorizado"},{status:401});
  const body=await request.json(),config=await readLocalEquipmentConfig();
+ const restrictedModule=["saveAgenda","deleteAgenda"].includes(body.action)?"agenda":body.action==="saveEquipment"?"companies":null;
+ if(restrictedModule&&!(await subscriptionWriteAllowed(user,restrictedModule)).allowed)return subscriptionErrorResponse();
  if(body.action==="saveRisk"){
   if(user.role==="technician")return Response.json({error:"No autorizado"},{status:403});
   const name=String(body.name||"").trim(),level=String(body.level||"").trim(),category=String(body.category||"").trim();if(!name||!level||!category)return Response.json({error:"Completa nombre, nivel y categoría."},{status:400});

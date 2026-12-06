@@ -1,0 +1,44 @@
+{
+  "accounts": {
+    "jd-soluciones-biomedicas": {
+      "config": {
+        "accountKey": "jd-soluciones-biomedicas",
+        "accountName": "JD Soluciones Biomédicas",
+        "planName": "Plan Profesional",
+        "monthlyValue": 120000,
+        "paymentDay": 20,
+        "graceDays": 5,
+        "startDate": "2026-11-20",
+        "billingEmail": "jdsolucionesbiomedicas@outlook.com",
+        "concept": "Suscripción mensual al servicio de plataforma web JD Soluciones",
+        "restrictedModules": ["companies", "invoices", "agenda", "assistant"],
+        "exceptionUntil": "",
+        "discountValue": 0,
+        "statusOverride": "automatic"
+      },
+      "charges": [
+        {
+          "id": "sub-2026-11",
+          "reference": "SUB-2026-0011",
+          "periodFrom": "2026-11-20",
+          "periodTo": "2026-12-19",
+          "generatedAt": "2026-11-17",
+          "dueDate": "2026-11-20",
+          "restrictionDate": "2026-11-26",
+          "concept": "Suscripción mensual al servicio de plataforma web JD Soluciones — periodo del 20 de noviembre de 2026 al 19 de diciembre de 2026.",
+          "value": 120000,
+          "status": "pending",
+          "createdAt": "2026-11-17T08:00:00-05:00"
+        }
+      ],
+      "audit": [
+        {
+          "id": "audit-initial",
+          "event": "charge_created",
+          "detail": "Cobro mensual generado para revisión local.",
+          "createdAt": "2026-11-17T08:00:00-05:00"
+        }
+      ]
+    }
+  }
+}

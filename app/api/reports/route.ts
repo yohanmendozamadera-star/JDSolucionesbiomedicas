@@ -1,6 +1,7 @@
 import { insertRow, selectRows, updateRows } from "../../../db/supabase";
 import { getSessionUser } from "../../app-auth";
 import { readLocalEquipmentConfig, writeLocalEquipmentConfig } from "../../../db/local-equipment-config";
+import { subscriptionErrorResponse, subscriptionWriteAllowed } from "../../../db/subscription";
 
 async function saveNextMaintenanceDate(equipmentId:number,nextMaintenanceDate:unknown){
   if(!String(nextMaintenanceDate||"").trim())return;
@@ -10,7 +11,8 @@ async function saveNextMaintenanceDate(equipmentId:number,nextMaintenanceDate:un
 }
 
 export async function POST(request: Request) {
-  if (!await getSessionUser()) return Response.json({ error: "No autorizado" }, { status: 401 });
+  const user=await getSessionUser();if (!user) return Response.json({ error: "No autorizado" }, { status: 401 });
+  if(!(await subscriptionWriteAllowed(user,"companies")).allowed)return subscriptionErrorResponse();
   const body = await request.json();
   const reportStatus = body.reportStatus === "completed" ? "completed" : "pending";
   if (!body.equipmentId) return Response.json({ error: "No se encontró el equipo del reporte." }, { status: 400 });

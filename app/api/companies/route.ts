@@ -1,6 +1,7 @@
 import { insertRow, selectRows, updateRows } from "../../../db/supabase";
 import { getSessionUser } from "../../app-auth";
 import { readLocalEquipmentConfig } from "../../../db/local-equipment-config";
+import { subscriptionErrorResponse, subscriptionWriteAllowed } from "../../../db/subscription";
 
 export async function GET() {
   if (!await getSessionUser()) return Response.json({ error: "No autorizado" }, { status: 401 });
@@ -23,6 +24,7 @@ export async function GET() {
 export async function PATCH(request: Request) {
   const user=await getSessionUser();
   if(!user||!['superowner','owner','admin'].includes(String(user.role))) return Response.json({error:"No autorizado"},{status:403});
+  if(!(await subscriptionWriteAllowed(user,"companies")).allowed)return subscriptionErrorResponse();
   const body=await request.json();
   if(!body.id||!["active","pending","inactive"].includes(body.status)) return Response.json({error:"Estado inválido"},{status:400});
   const rows=await updateRows<Record<string,any>>("companies",`id=eq.${Number(body.id)}`,{status:body.status});
@@ -30,7 +32,8 @@ export async function PATCH(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!await getSessionUser()) return Response.json({ error: "No autorizado" }, { status: 401 });
+  const user=await getSessionUser();if (!user) return Response.json({ error: "No autorizado" }, { status: 401 });
+  if(!(await subscriptionWriteAllowed(user,"companies")).allowed)return subscriptionErrorResponse();
   const body = await request.json();
   if (!body.name || !body.nit || !body.representative || !body.phone || !body.representativeEmail || !body.department || !body.municipality) return Response.json({ error: "Completa todos los datos de la empresa." }, { status: 400 });
   const [last] = await selectRows<{id:number}>("companies", "select=id&order=id.desc&limit=1");
