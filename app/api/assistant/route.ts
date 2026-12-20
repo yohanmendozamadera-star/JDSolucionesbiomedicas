@@ -52,6 +52,15 @@ function missingAdminFields(intent:string,p:any){
   const required=intent==="create_company"?[["companyName","nombre de la empresa"],["nit","NIT"],["representative","representante"],["phone","teléfono"],["email","correo"],["department","departamento"],["municipality","municipio"]]:intent==="create_equipment"?[["companyId","empresa"],["equipmentName","nombre del equipo"],["ownerName","propietario"],["location","ubicación"]]:intent==="create_expense"?[["expenseDate","fecha"],["category","categoría"],["description","descripción"],["amount","valor"]]:[];
   return required.filter(([key])=>!p?.[key]).map(([,label])=>label);
 }
+function completedActions(draft:any){return Array.isArray(draft?.completedActions)?draft.completedActions:[]}
+function rememberCompleted(draft:any,intent:string,executed:any){
+  const entry={intent,id:executed.record?.id||null,code:executed.record?.code||null,name:executed.record?.name||null,message:executed.message,link:executed.link||null,completedAt:new Date().toISOString()};
+  draft.completedActions=[...completedActions(draft),entry].slice(-20);return entry;
+}
+function completedSummary(draft:any){
+  const actions=completedActions(draft);if(!actions.length)return "Todavía no he ejecutado ninguna creación o modificación en este chat.";
+  return `Acciones realizadas en este chat:\n${actions.map((item:any)=>`• ${item.message}${item.link?` · Resultado: ${item.link}`:""}`).join("\n")}${draft?.workflow?.reportRequested&&!draft?.reportId?"\n• El reporte de servicio fue solicitado y sigue pendiente de completar.":""}`;
+}
 
 async function details(id:number,user:any){
   const [conversation]=await selectRows<Record<string,any>>("assistant_conversations",`select=*&id=eq.${id}&created_by=eq.${Number(user.id)}&limit=1`);
@@ -159,21 +168,35 @@ export async function POST(request:Request){
       await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply});
     }
     if(action==="confirmAdmin"||action==="cancelAdmin"){
-      const pending=result.conversation.draft?.pendingAction;if(!pending)return Response.json({error:"No hay una acción administrativa pendiente."},{status:400});const draft={...(result.conversation.draft||{})};delete draft.pendingAction;delete draft.pendingAdminDraft;
+      const pending=result.conversation.draft?.pendingAction;if(!pending)return Response.json({error:"No hay una acción administrativa pendiente."},{status:400});const draft={...(result.conversation.draft||{})};delete draft.pendingAction;if(draft.pendingAdminDraft?.intent===pending.intent)delete draft.pendingAdminDraft;
       if(action==="cancelAdmin"){const reply="Acción cancelada. No se modificó ningún registro.";await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply})}
-      const executed=await executeAdminAction(pending.intent,pending.payload,user);draft.lastResultLink=executed.link||null;const queue=Array.isArray(draft.pendingAdminQueue)?[...draft.pendingAdminQueue]:[];delete draft.pendingAdminQueue;let reply=executed.message;
-      if(queue.length){const[next,...rest]=queue;if(pending.intent==="create_company"&&next.intent==="create_equipment"&&!next.payload?.companyId)next.payload={...next.payload,companyId:executed.record?.id};draft.pendingAdminDraft=next;if(rest.length)draft.pendingAdminQueue=rest;reply+="\n\nTambién conservé los datos de la siguiente operación. Continuemos sin volver a pedir lo que ya enviaste."}
+      const executed=await executeAdminAction(pending.intent,pending.payload,user);draft.lastResultLink=executed.link||null;rememberCompleted(draft,pending.intent,executed);if(pending.intent==="create_company")draft.activeCompanyId=executed.record?.id;if(pending.intent==="create_equipment"){draft.activeEquipmentId=executed.record?.id;draft.equipmentId=executed.record?.id}const queue=Array.isArray(draft.pendingAdminQueue)?[...draft.pendingAdminQueue]:[];delete draft.pendingAdminQueue;let reply=executed.message;
+      if(queue.length){const[next,...rest]=queue;if(pending.intent==="create_company"&&next.intent==="create_equipment"&&!next.payload?.companyId)next.payload={...next.payload,companyId:executed.record?.id};draft.pendingAdminDraft=next;if(rest.length)draft.pendingAdminQueue=rest;reply+="\n\nTambién conservé los datos de la siguiente operación. Continuemos sin volver a pedir lo que ya enviaste."}else if(pending.intent==="create_equipment"&&draft.workflow?.reportRequested){reply+="\n\nLa empresa y la hoja de vida ya quedaron creadas. El reporte de servicio sigue pendiente: continuaré ahora con sus datos hasta guardarlo o finalizarlo."}
       await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply,link:executed.link,record:executed.record});
     }
     if(action==="message"){
       const content=safe(body.content);if(!content)return Response.json({error:"Escribe un mensaje."},{status:400});
       await insertRow("assistant_messages",{conversationId:id,role:"user",content});
+      const memory={...(result.conversation.draft||{})};
+      if(/\b(?:crear?|crea|hacer?|haz|generar?)\b[\s\S]{0,35}\b(?:reporte|informe)\b|\b(?:reporte|informe)\b[\s\S]{0,35}\b(?:crear?|hacer?|generar?)\b/i.test(content)){
+        memory.workflow={...(memory.workflow||{}),reportRequested:true};
+        if(/ajustes? en la m[aá]quina/i.test(content))memory.serviceDetail=memory.serviceDetail||"Se realizaron ajustes en la máquina y se cambió el repuesto.";
+        if(/cambi[oó] el repuesto/i.test(content))memory.observations=memory.observations||"Se realizaron ajustes en la máquina y se cambió el repuesto.";
+        result.conversation.draft=memory;
+      }
       const newTitle=requestedTitle(content);
       if(newTitle){
         const reply=`Listo. El chat quedó guardado como “${newTitle}” y mantendrá este nombre.`;
         await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});
         const[conversation]=await updateRows<Record<string,any>>( "assistant_conversations",`id=eq.${id}`,{title:newTitle,draft:{...(result.conversation.draft||{}),titleLocked:true},updatedAt:new Date()});
         return Response.json({conversation,message:reply});
+      }
+      if(/\b(?:qu[eé]\s+(?:hiciste|creaste|registraste)|cu[eé]ntame\s+qu[eé]|resumen\s+de\s+(?:acciones|lo realizado)|ya\s+(?:creaste|registraste))\b/i.test(content)){
+        const reply=completedSummary(memory);await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft:memory,updatedAt:new Date()});return Response.json({conversation,message:reply});
+      }
+      const phoneCorrection=content.match(/\b(?:cambia|corrige|actualiza|modifica)\b[\s\S]{0,25}\b(?:tel[eé]fono|celular)\b[\s\S]{0,20}?((?:\d[\s-]?){7,12})/i),lastCompany=[...completedActions(memory)].reverse().find((item:any)=>item.intent==="create_company"||item.intent==="update_company");
+      if(phoneCorrection&&lastCompany?.id){
+        const phone=phoneCorrection[1].replace(/\D/g,""),payload={companyId:Number(lastCompany.id),phone},summary=actionSummary("update_company",payload);memory.pendingAction={intent:"update_company",payload,summary};const reply=`Preparé la corrección sobre la empresa que acabamos de crear.\n\nVista previa:\n${summary}\n\nConfirma la actualización desde la tarjeta lateral.`;await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft:memory,updatedAt:new Date()});return Response.json({conversation,message:reply});
       }
       const nitMatch=content.match(/\b(?:nit\s*)?((?:\d[.\s-]?){7,12})(?:\s*-?\s*\d)?\b/i);
       if(nitMatch&&/\b(nit|empresa|raz[oó]n social|consultar?|buscar?)\b/i.test(content)&&/\b(crear?|registrar?|consultar?|buscar?|datos?)\b/i.test(content)){
@@ -198,7 +221,7 @@ export async function POST(request:Request){
       let reply=ai.assistantReply,report:any=null,status="open";
       if(wantsDraftSave(content)||wantsFinalize(content)){
         if(restricted)return subscriptionErrorResponse();
-        report=await persistReport(result.conversation,draft,wantsFinalize(content)?"completed":"pending");status=wantsFinalize(content)?"completed":"draft";
+        report=await persistReport(result.conversation,draft,wantsFinalize(content)?"completed":"pending");status=wantsFinalize(content)?"completed":"draft";draft.workflow={...(draft.workflow||{}),reportRequested:false};rememberCompleted(draft,status==="completed"?"finalize_report":"save_report",{record:report,message:status==="completed"?`Reporte ${report.code} finalizado correctamente.`:`Borrador ${report.code} guardado correctamente.`,link:`/api/reports/${report.id}/pdf`});
         reply+=wantsFinalize(content)?`\n\nReporte ${report.code} finalizado correctamente.`:`\n\nBorrador ${report.code} guardado correctamente. Ya aparece en el historial del equipo y puedes abrir su PDF.`;
       }
       await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});
@@ -206,7 +229,7 @@ export async function POST(request:Request){
       return Response.json({conversation,message:reply,report});
     }
     if(action==="save"||action==="finalize"){
-      const draft={...(result.conversation.draft||{}),...(body.draft||{})},report=await persistReport(result.conversation,draft,action==="finalize"?"completed":"pending");
+      const draft={...(result.conversation.draft||{}),...(body.draft||{})},report=await persistReport(result.conversation,draft,action==="finalize"?"completed":"pending");draft.workflow={...(draft.workflow||{}),reportRequested:false};rememberCompleted(draft,action==="finalize"?"finalize_report":"save_report",{record:report,message:action==="finalize"?`Reporte ${report.code} finalizado correctamente.`:`Borrador ${report.code} guardado correctamente.`,link:`/api/reports/${report.id}/pdf`});
       const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,reportId:report.id,status:action==="finalize"?"completed":"draft",updatedAt:new Date()});
       const message=action==="finalize"?`Reporte ${report.code} finalizado correctamente.`:`Borrador ${report.code} guardado. Puedes continuar esta conversación cuando quieras.`;
       await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:message});return Response.json({conversation,report,message});
@@ -225,6 +248,7 @@ export async function POST(request:Request){
     if(message==="CALIBRATION_REQUIRED")return Response.json({error:"La verificación de calibración está marcada como Sí, pero faltan las filas de medición. Continúa el chat y registra cada medición antes de finalizar."},{status:400});
     if(message==="DUPLICATE_COMPANY")return Response.json({error:"Ya existe una empresa con ese nombre o NIT."},{status:409});
     if(message==="COMPANY_REQUIRED")return Response.json({error:"No se encontró la empresa indicada."},{status:400});
+    if(message==="COMPANY_UPDATE_REQUIRED")return Response.json({error:"Indica al menos un dato de la empresa que deba cambiar."},{status:400});
     if(message==="QUOTATION_REQUIRED")return Response.json({error:"No se encontró la cotización indicada."},{status:400});
     if(message==="QUOTATION_ITEMS_REQUIRED")return Response.json({error:"La cotización debe conservar al menos un producto o servicio."},{status:400});
     if(message==="FORBIDDEN_ADMIN_ACTION")return Response.json({error:"Tu perfil técnico puede gestionar reportes, pero esta operación administrativa requiere perfil de propietario o administrador."},{status:403});
