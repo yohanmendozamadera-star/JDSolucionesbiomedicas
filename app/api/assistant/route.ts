@@ -6,6 +6,7 @@ import { subscriptionErrorResponse, subscriptionWriteAllowed } from "../../../db
 
 const nullableString={type:["string","null"]},nullableInteger={type:["integer","null"]},nullableNumber={type:["number","null"]},nullableBoolean={type:["boolean","null"]};
 const calibrationKeys=["base","up","down","error","tolerance","verification","reference","refUp","refDown","refError","refTolerance","refVerification"];
+const purposeLabels={equipment:"equipo / hoja de vida",company:"empresa / RUT",calibration:"calibración"};
 const calibrationRow={type:"object",additionalProperties:false,required:calibrationKeys,properties:Object.fromEntries(calibrationKeys.map(key=>[key,nullableString]))};
 const draftKeys=["serviceType","serviceDate","startTime","endTime","clientPhone","summary","reportedFaultCode","foundFaultCode","serviceDetail","technician","serviceValue","calibrationVerified","calibrationRowCount","calibrationMeasurements","observations","receivedBy"];
 const schema={type:"object",additionalProperties:false,required:["assistantReply","title","companyId","equipmentId","draft"],properties:{assistantReply:{type:"string"},title:{type:"string"},companyId:nullableInteger,equipmentId:nullableInteger,draft:{type:"object",additionalProperties:false,required:draftKeys,properties:{serviceType:nullableString,serviceDate:nullableString,startTime:nullableString,endTime:nullableString,clientPhone:nullableString,summary:nullableString,reportedFaultCode:nullableString,foundFaultCode:nullableString,serviceDetail:nullableString,technician:nullableString,serviceValue:nullableNumber,calibrationVerified:nullableBoolean,calibrationRowCount:nullableInteger,calibrationMeasurements:{type:["array","null"],items:calibrationRow,maxItems:4},observations:nullableString,receivedBy:nullableString}}}};
@@ -35,6 +36,21 @@ function calibrationJson(value:unknown){
   const suffixes=["base","up","down","error","tol","check","reference","ref_up","ref_down","ref_error","ref_tol","ref_check"],result:Record<string,string>={};
   value.slice(0,4).forEach((row:any,index)=>calibrationKeys.forEach((key,column)=>{const entry=safe(row?.[key]);if(entry)result[`cal_${index}_${suffixes[column]}`]=entry}));
   return JSON.stringify(result);
+}
+function fileInput(bytes:ArrayBuffer,type:string,fileName:string){
+  const data=`data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
+  return type==="application/pdf"?{type:"input_file",filename:fileName,file_data:data}:{type:"input_image",image_url:data,detail:"high"};
+}
+function enqueueAdminDraft(draft:any,next:any){
+  const current=draft.pendingAdminDraft;
+  if(!current||current.intent===next.intent){draft.pendingAdminDraft={intent:next.intent,payload:{...(current?.payload||{}),...cleanPayload(next.payload)}};return}
+  const queue=Array.isArray(draft.pendingAdminQueue)?[...draft.pendingAdminQueue]:[],index=queue.findIndex((item:any)=>item.intent===next.intent);
+  if(index>=0)queue[index]={intent:next.intent,payload:{...(queue[index]?.payload||{}),...cleanPayload(next.payload)}};else queue.push(next);
+  draft.pendingAdminQueue=queue;
+}
+function missingAdminFields(intent:string,p:any){
+  const required=intent==="create_company"?[["companyName","nombre de la empresa"],["nit","NIT"],["representative","representante"],["phone","teléfono"],["email","correo"],["department","departamento"],["municipality","municipio"]]:intent==="create_equipment"?[["companyId","empresa"],["equipmentName","nombre del equipo"],["ownerName","propietario"],["location","ubicación"]]:intent==="create_expense"?[["expenseDate","fecha"],["category","categoría"],["description","descripción"],["amount","valor"]]:[];
+  return required.filter(([key])=>!p?.[key]).map(([,label])=>label);
 }
 
 async function details(id:number,user:any){
@@ -71,20 +87,19 @@ async function askOpenAI(conversation:any,messages:any[],catalog:any[]){
   if(!raw)throw new Error("OPENAI_EMPTY");return JSON.parse(raw);
 }
 
-async function readCalibrationImage(bytes:ArrayBuffer,type:string){
+async function readCalibrationFile(bytes:ArrayBuffer,type:string,fileName:string){
   const key=process.env.OPENAI_API_KEY;if(!key)throw new Error("OPENAI_MISSING");
-  const imageUrl=`data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
-  const response=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{authorization:`Bearer ${key}`,"content-type":"application/json"},body:JSON.stringify({model:process.env.OPENAI_VISION_MODEL||process.env.OPENAI_MODEL||"gpt-4o-mini",instructions:"Lee exclusivamente la tabla de verificación de calibración de la imagen. Puede contener máximo 4 filas y estas 12 columnas en orden: Base, Lectura arriba, Lectura abajo, Error, Tolerancia, Verificación, Referencia, Lectura arriba de referencia, Lectura abajo de referencia, Error de referencia, Tolerancia de referencia y Verificación de referencia. Transcribe literalmente; no calcules, corrijas ni inventes. Usa null cuando una celda esté vacía o no sea legible. Indica en uncertainFields cada celda dudosa usando el formato fila N - nombre de columna. En assistantReply presenta un resumen claro y pide confirmación antes de guardar.",input:[{role:"user",content:[{type:"input_text",text:"Extrae las mediciones visibles de esta tabla técnica."},{type:"input_image",image_url:imageUrl,detail:"high"}]}],text:{format:{type:"json_schema",name:"calibration_image_reading",strict:true,schema:imageSchema}},max_output_tokens:1600})});
+  const response=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{authorization:`Bearer ${key}`,"content-type":"application/json"},body:JSON.stringify({model:process.env.OPENAI_VISION_MODEL||process.env.OPENAI_MODEL||"gpt-4o-mini",instructions:"Lee exclusivamente la tabla de verificación de calibración del archivo. Puede contener máximo 4 filas y estas 12 columnas en orden: Base, Lectura arriba, Lectura abajo, Error, Tolerancia, Verificación, Referencia, Lectura arriba de referencia, Lectura abajo de referencia, Error de referencia, Tolerancia de referencia y Verificación de referencia. Transcribe literalmente; no calcules, corrijas ni inventes. Usa null cuando una celda esté vacía o no sea legible. Indica en uncertainFields cada celda dudosa usando el formato fila N - nombre de columna. En assistantReply presenta un resumen claro y pide confirmación antes de guardar.",input:[{role:"user",content:[{type:"input_text",text:"Extrae las mediciones visibles de este archivo técnico."},fileInput(bytes,type,fileName)]}],text:{format:{type:"json_schema",name:"calibration_image_reading",strict:true,schema:imageSchema}},max_output_tokens:1600})});
   if(!response.ok){const failure=await response.json().catch(()=>null),code=safe(failure?.error?.code)||safe(failure?.error?.type)||`http_${response.status}`,detail=safeOpenAIError(failure?.error?.message)||"Sin detalle adicional";throw new Error(`OPENAI_${code}|${detail}`)}
   const data=await response.json(),raw=data.output_text||data.output?.flatMap((item:any)=>item.content||[]).find((item:any)=>item.type==="output_text")?.text;if(!raw)throw new Error("OPENAI_EMPTY");return JSON.parse(raw);
 }
 
-async function readRecordImage(bytes:ArrayBuffer,type:string,purpose:"equipment"|"company"){
+async function readRecordFile(bytes:ArrayBuffer,type:string,fileName:string,purpose:"equipment"|"company"){
   const key=process.env.OPENAI_API_KEY;if(!key)throw new Error("OPENAI_MISSING");
-  const imageUrl=`data:${type};base64,${Buffer.from(bytes).toString("base64")}`,equipment=purpose==="equipment";
+  const equipment=purpose==="equipment";
   const instructions=equipment?"Analiza exclusivamente la placa de identificación del equipo biomédico u óptico. Transcribe literalmente nombre/tipo, marca, modelo, serial, fabricante y datos eléctricos visibles. No deduzcas un serial ni inventes campos. Indica si por el tipo de equipo parece requerir control metrológico, pero usa null si no es claro. Marca los campos dudosos y resume lo encontrado para confirmación humana.":"Analiza el RUT, certificado o documento empresarial colombiano de la imagen. Extrae literalmente razón social, NIT, representante, teléfono, correo, departamento, municipio y dirección solo cuando sean visibles. No inventes ni completes información desde conocimiento general. Marca los campos dudosos y solicita los faltantes.";
   const schemaForImage=equipment?equipmentImageSchema:companyImageSchema,name=equipment?"equipment_plate_reading":"company_document_reading";
-  const response=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{authorization:`Bearer ${key}`,"content-type":"application/json"},body:JSON.stringify({model:process.env.OPENAI_VISION_MODEL||process.env.OPENAI_MODEL||"gpt-4o-mini",instructions,input:[{role:"user",content:[{type:"input_text",text:equipment?"Extrae los datos de identificación de esta placa.":"Extrae los datos empresariales de este documento."},{type:"input_image",image_url:imageUrl,detail:"high"}]}],text:{format:{type:"json_schema",name,strict:true,schema:schemaForImage}},max_output_tokens:1400})});
+  const response=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{authorization:`Bearer ${key}`,"content-type":"application/json"},body:JSON.stringify({model:process.env.OPENAI_VISION_MODEL||process.env.OPENAI_MODEL||"gpt-4o-mini",instructions,input:[{role:"user",content:[{type:"input_text",text:equipment?"Extrae los datos de identificación de este equipo.":"Extrae los datos empresariales de este documento."},fileInput(bytes,type,fileName)]}],text:{format:{type:"json_schema",name,strict:true,schema:schemaForImage}},max_output_tokens:1400})});
   if(!response.ok){const failure=await response.json().catch(()=>null),code=safe(failure?.error?.code)||safe(failure?.error?.type)||`http_${response.status}`,detail=safeOpenAIError(failure?.error?.message)||"Sin detalle adicional";throw new Error(`OPENAI_${code}|${detail}`)}
   const data=await response.json(),raw=data.output_text||data.output?.flatMap((item:any)=>item.content||[]).find((item:any)=>item.type==="output_text")?.text;if(!raw)throw new Error("OPENAI_EMPTY");return JSON.parse(raw);
 }
@@ -109,7 +124,7 @@ async function persistReport(conversation:any,draft:any,status:"pending"|"comple
 export async function POST(request:Request){
   try{
     const user=await requireUser(),multipart=request.headers.get("content-type")?.includes("multipart/form-data"),body:any=multipart?await request.formData():await request.json(),action=safe(multipart?body.get("action"):body.action),restricted=!(await subscriptionWriteAllowed(user,"assistant")).allowed;
-    if(restricted&&["image","confirmCalibration","discardCalibration","confirmAdmin","cancelAdmin","save","finalize"].includes(action))return subscriptionErrorResponse();
+    if(restricted&&["image","attachments","confirmCalibration","discardCalibration","confirmAdmin","cancelAdmin","save","finalize"].includes(action))return subscriptionErrorResponse();
     if(action==="create"){
       const conversation=await insertRow<Record<string,any>>("assistant_conversations",{code:`CHAT-${Date.now().toString(36).toUpperCase()}`,title:"Nuevo reporte de servicio",createdBy:Number(user.id),draft:{}});
       const greeting="Hola. Cuéntame para qué empresa y equipo realizaste el servicio; iré organizando el reporte contigo.";
@@ -117,23 +132,24 @@ export async function POST(request:Request){
     }
     const id=Number(multipart?body.get("conversationId"):body.conversationId||0),result=await details(id,user);if(!result)return Response.json({error:"Conversación no encontrada."},{status:404});
     if(result.conversation.status==="completed")return Response.json({error:"Este chat ya generó un reporte finalizado."},{status:409});
-    if(action==="image"){
-      const image=body.get("image");if(!(image instanceof File)||!image.size)return Response.json({error:"Selecciona una imagen."},{status:400});
-      const allowed=new Set(["image/jpeg","image/png","image/webp"]);if(!allowed.has(image.type)||image.size>5*1024*1024)return Response.json({error:"La imagen debe ser JPG, PNG o WEBP y pesar máximo 5 MB."},{status:400});
-      const purpose=safe(body.get("imagePurpose"))||"calibration",bytes=await image.arrayBuffer(),attachmentKey=`assistant/${id}/${crypto.randomUUID()}-${image.name.replace(/[^a-zA-Z0-9._-]/g,"-")}`;await putFile(attachmentKey,bytes,image.type);
-      await insertRow("assistant_messages",{conversationId:id,role:"user",content:`Imagen adjunta para ${purpose==="equipment"?"identificar equipo":purpose==="company"?"leer empresa/RUT":"leer mediciones"}: ${image.name}`,attachmentKey,attachmentName:image.name,attachmentContentType:image.type});
-      if(purpose==="equipment"||purpose==="company"){
+    if(action==="image"||action==="attachments"){
+      const uploaded=action==="image"?[body.get("image")]:body.getAll("files"),purposes=action==="image"?[safe(body.get("imagePurpose"))||"equipment"]:body.getAll("purposes").map(safe);
+      const files=uploaded.filter((file:any)=>file instanceof File&&file.size) as File[];if(!files.length)return Response.json({error:"Selecciona al menos un archivo."},{status:400});if(files.length>8)return Response.json({error:"Puedes enviar máximo 8 archivos por mensaje."},{status:400});
+      const allowed=new Set(["image/jpeg","image/png","image/webp","application/pdf"]),draft={...(result.conversation.draft||{})},replies:string[]=[];
+      for(let index=0;index<files.length;index++){
+        const file=files[index],purpose=(['equipment','company','calibration'].includes(purposes[index])?purposes[index]:"equipment") as "equipment"|"company"|"calibration";
+        if(!allowed.has(file.type)||file.size>10*1024*1024)return Response.json({error:`${file.name}: usa JPG, PNG, WEBP o PDF de máximo 10 MB.`},{status:400});
         if(user.role==="technician"&&purpose==="company")throw new Error("FORBIDDEN_ADMIN_ACTION");
-        const reading=await readRecordImage(bytes,image.type,purpose),draft={...(result.conversation.draft||{})};
-        if(purpose==="equipment")draft.pendingAdminDraft={intent:"create_equipment",payload:cleanPayload({equipmentName:reading.equipmentName,brand:reading.brand||reading.manufacturer,model:reading.model,serialNumber:reading.serialNumber,requiresMetrology:reading.requiresMetrology,evidenceKey:attachmentKey,sourceNote:[reading.manufacturer,reading.electricalInfo].filter(Boolean).join(" · ")})};
-        else draft.pendingAdminDraft={intent:"create_company",payload:cleanPayload({companyName:reading.companyName,nit:reading.nit,representative:reading.representative,phone:reading.phone,email:reading.email,department:reading.department,municipality:reading.municipality,sourceNote:reading.address})};
-        const uncertain=reading.uncertainFields?.length?`\n\nRevisa especialmente: ${reading.uncertainFields.join(", ")}.`:"",reply=`${reading.assistantReply}${uncertain}\n\nConfianza de lectura: ${reading.confidence}. Dime los datos faltantes o corrige cualquiera; después te mostraré la confirmación antes de guardar.`;
-        await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply});
+        const bytes=await file.arrayBuffer(),attachmentKey=`assistant/${id}/${crypto.randomUUID()}-${file.name.replace(/[^a-zA-Z0-9._-]/g,"-")}`;await putFile(attachmentKey,bytes,file.type);
+        await insertRow("assistant_messages",{conversationId:id,role:"user",content:`Archivo adjunto · ${purposeLabels[purpose]}: ${file.name}`,attachmentKey,attachmentName:file.name,attachmentContentType:file.type});
+        if(purpose==="equipment"||purpose==="company"){
+          const reading=await readRecordFile(bytes,file.type,file.name,purpose),next=purpose==="equipment"?{intent:"create_equipment",payload:cleanPayload({equipmentName:reading.equipmentName,brand:reading.brand||reading.manufacturer,model:reading.model,serialNumber:reading.serialNumber,requiresMetrology:reading.requiresMetrology,evidenceKey:attachmentKey,sourceNote:[reading.manufacturer,reading.electricalInfo].filter(Boolean).join(" · ")})}:{intent:"create_company",payload:cleanPayload({companyName:reading.companyName,nit:reading.nit,representative:reading.representative,phone:reading.phone,email:reading.email,department:reading.department,municipality:reading.municipality,sourceNote:reading.address})};
+          enqueueAdminDraft(draft,next);const uncertain=reading.uncertainFields?.length?` Revisa: ${reading.uncertainFields.join(", ")}.`:"";replies.push(`${file.name}: ${reading.assistantReply}${uncertain}`);
+        }else{
+          const reading=await readCalibrationFile(bytes,file.type,file.name);draft.pendingCalibration={rowCount:Math.min(4,Math.max(0,Number(reading.rowCount||reading.measurements?.length||0))),measurements:reading.measurements||[],uncertainFields:reading.uncertainFields||[],imageKey:attachmentKey,fileName:file.name};replies.push(`${file.name}: ${reading.assistantReply}`);
+        }
       }
-      const reading=await readCalibrationImage(bytes,image.type),pendingCalibration={rowCount:Math.min(4,Math.max(0,Number(reading.rowCount||reading.measurements?.length||0))),measurements:reading.measurements||[],uncertainFields:reading.uncertainFields||[],imageKey:attachmentKey,fileName:image.name};
-      const reply=`${reading.assistantReply}\n\n${pendingCalibration.uncertainFields.length?`Campos que debes revisar: ${pendingCalibration.uncertainFields.join(", ")}.`:"No marqué campos dudosos, pero confirma visualmente los valores antes de incorporarlos."}`;
-      await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});
-      const draft={...(result.conversation.draft||{}),pendingCalibration},[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply});
+      const reply=`Procesé ${files.length} archivo(s) dentro de este chat.\n\n${replies.join("\n\n")}`;await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply});
     }
     if(action==="confirmCalibration"||action==="discardCalibration"){
       const pending=result.conversation.draft?.pendingCalibration;if(!pending)return Response.json({error:"No hay mediciones pendientes de confirmación."},{status:400});
@@ -145,7 +161,9 @@ export async function POST(request:Request){
     if(action==="confirmAdmin"||action==="cancelAdmin"){
       const pending=result.conversation.draft?.pendingAction;if(!pending)return Response.json({error:"No hay una acción administrativa pendiente."},{status:400});const draft={...(result.conversation.draft||{})};delete draft.pendingAction;delete draft.pendingAdminDraft;
       if(action==="cancelAdmin"){const reply="Acción cancelada. No se modificó ningún registro.";await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply})}
-      const executed=await executeAdminAction(pending.intent,pending.payload,user);draft.lastResultLink=executed.link||null;const reply=executed.message;await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply,link:executed.link,record:executed.record});
+      const executed=await executeAdminAction(pending.intent,pending.payload,user);draft.lastResultLink=executed.link||null;const queue=Array.isArray(draft.pendingAdminQueue)?[...draft.pendingAdminQueue]:[];delete draft.pendingAdminQueue;let reply=executed.message;
+      if(queue.length){const[next,...rest]=queue;if(pending.intent==="create_company"&&next.intent==="create_equipment"&&!next.payload?.companyId)next.payload={...next.payload,companyId:executed.record?.id};draft.pendingAdminDraft=next;if(rest.length)draft.pendingAdminQueue=rest;reply+="\n\nTambién conservé los datos de la siguiente operación. Continuemos sin volver a pedir lo que ya enviaste."}
+      await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply,link:executed.link,record:executed.record});
     }
     if(action==="message"){
       const content=safe(body.content);if(!content)return Response.json({error:"Escribe un mensaje."},{status:400});
@@ -170,8 +188,8 @@ export async function POST(request:Request){
         const readResult=await readAdminAction(intent,payload,result.conversation,user);
         if(readResult){delete draft.pendingAdminDraft;draft.lastResultLink=readResult.link||null;await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:readResult.message});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:readResult.message,link:readResult.link})}
         if(restricted)return subscriptionErrorResponse();
-        let reply=interpreted.assistantReply;
-        if(interpreted.readyToConfirm){const summary=actionSummary(intent,payload);draft.pendingAction={intent,payload,summary};delete draft.pendingAdminDraft;reply+=`\n\nVista previa:\n${summary}\n\nConfirma la acción desde la tarjeta lateral.`}else draft.pendingAdminDraft={intent,payload};
+        const missing=missingAdminFields(intent,payload),readyToConfirm=!missing.length&&intent!=="none";let reply=interpreted.assistantReply;
+        if(readyToConfirm){const summary=actionSummary(intent,payload);draft.pendingAction={intent,payload,summary};delete draft.pendingAdminDraft;reply=`Ya reuní todos los datos sin perder la información anterior.\n\nVista previa:\n${summary}\n\nConfirma la acción desde la tarjeta lateral.`}else{draft.pendingAdminDraft={intent,payload};if(missing.length)reply=`Conservé los datos que ya me entregaste. Solo falta: ${missing.join(", ")}.`}
         await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply});
       }
       const allMessages=[...result.messages,{role:"user",content}],companies=await selectRows<Record<string,any>>("companies","select=id,name,city,status&order=name.asc"),equipment=await selectRows<Record<string,any>>("equipment","select=id,company_id,name,brand,model,serial_number&order=name.asc");
