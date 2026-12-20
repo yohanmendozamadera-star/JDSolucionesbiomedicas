@@ -59,7 +59,12 @@ function rememberCompleted(draft:any,intent:string,executed:any){
 }
 function completedSummary(draft:any){
   const actions=completedActions(draft);if(!actions.length)return "Todavía no he ejecutado ninguna creación o modificación en este chat.";
-  return `Acciones realizadas en este chat:\n${actions.map((item:any)=>`• ${item.message}${item.link?` · Resultado: ${item.link}`:""}`).join("\n")}${draft?.workflow?.reportRequested&&!draft?.reportId?"\n• El reporte de servicio fue solicitado y sigue pendiente de completar.":""}`;
+  return `Acciones realizadas en este chat:\n${actions.map((item:any)=>`• ${item.message}${item.link?` · Resultado: ${item.link}`:""}`).join("\n")}${draft?.workflow?.reportRequested?"\n• El reporte de servicio NO ha sido creado todavía. La solicitud y las observaciones están guardadas, pero faltan datos para poder guardarlo o finalizarlo.":""}`;
+}
+function asksAboutCompletedWork(content:string){
+  const historyWords=/\b(?:hiciste|hicistes|creaste|registraste|ejecutaste|realizaste|acciones realizadas|acciones ejecutadas|qu[eé] hiciste|qu[eé] falta|resumen)\b/i.test(content);
+  const confirmation=/[?¿]|\b(?:dime|cu[eé]ntame|confirma|confirmar|as[ií] es|es correcto|por lo que veo|nuevamente|resumen)\b/i.test(content);
+  return historyWords&&confirmation;
 }
 
 async function details(id:number,user:any){
@@ -191,8 +196,8 @@ export async function POST(request:Request){
         const[conversation]=await updateRows<Record<string,any>>( "assistant_conversations",`id=eq.${id}`,{title:newTitle,draft:{...(result.conversation.draft||{}),titleLocked:true},updatedAt:new Date()});
         return Response.json({conversation,message:reply});
       }
-      if(/\b(?:qu[eé]\s+(?:hiciste|creaste|registraste)|cu[eé]ntame\s+qu[eé]|resumen\s+de\s+(?:acciones|lo realizado)|ya\s+(?:creaste|registraste))\b/i.test(content)){
-        const reply=completedSummary(memory);await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft:memory,updatedAt:new Date()});return Response.json({conversation,message:reply});
+      if(asksAboutCompletedWork(content)){
+        if(memory.pendingAdminDraft?.intent==="none")delete memory.pendingAdminDraft;const reply=completedSummary(memory);await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft:memory,updatedAt:new Date()});return Response.json({conversation,message:reply});
       }
       const phoneCorrection=content.match(/\b(?:cambia|corrige|actualiza|modifica)\b[\s\S]{0,25}\b(?:tel[eé]fono|celular)\b[\s\S]{0,20}?((?:\d[\s-]?){7,12})/i),lastCompany=[...completedActions(memory)].reverse().find((item:any)=>item.intent==="create_company"||item.intent==="update_company");
       if(phoneCorrection&&lastCompany?.id){
@@ -211,6 +216,7 @@ export async function POST(request:Request){
         const readResult=await readAdminAction(intent,payload,result.conversation,user);
         if(readResult){delete draft.pendingAdminDraft;draft.lastResultLink=readResult.link||null;await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:readResult.message});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:readResult.message,link:readResult.link})}
         if(restricted)return subscriptionErrorResponse();
+        if(intent==="none"&&!currentAdmin){delete draft.pendingAdminDraft;const ai=await askOpenAI(result.conversation,[...result.messages,{role:"user",content}],[]),reply=ai.assistantReply;await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply})}
         const missing=missingAdminFields(intent,payload),readyToConfirm=!missing.length&&intent!=="none";let reply=interpreted.assistantReply;
         if(readyToConfirm){const summary=actionSummary(intent,payload);draft.pendingAction={intent,payload,summary};delete draft.pendingAdminDraft;reply=`Ya reuní todos los datos sin perder la información anterior.\n\nVista previa:\n${summary}\n\nConfirma la acción desde la tarjeta lateral.`}else{draft.pendingAdminDraft={intent,payload};if(missing.length)reply=`Conservé los datos que ya me entregaste. Solo falta: ${missing.join(", ")}.`}
         await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:reply});
