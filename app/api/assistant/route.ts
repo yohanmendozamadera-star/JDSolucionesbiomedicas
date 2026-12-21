@@ -4,6 +4,7 @@ import { putFile } from "../../../db/file-storage";
 import { actionSummary, cleanPayload, executeAdminAction, interpretAdmin, isAdminRequest, readAdminAction } from "./admin-actions";
 import { subscriptionErrorResponse, subscriptionWriteAllowed } from "../../../db/subscription";
 import { DEFAULT_SERVICE_TECHNICIAN } from "../../../lib/service-defaults";
+import { calibrationTemplateForEquipment } from "../../../lib/calibration-templates";
 
 const nullableString={type:["string","null"]},nullableInteger={type:["integer","null"]},nullableNumber={type:["number","null"]},nullableBoolean={type:["boolean","null"]};
 const calibrationKeys=["base","up","down","error","tolerance","verification","reference","refUp","refDown","refError","refTolerance","refVerification"];
@@ -38,6 +39,7 @@ function calibrationJson(value:unknown){
   value.slice(0,4).forEach((row:any,index)=>calibrationKeys.forEach((key,column)=>{const entry=safe(row?.[key]);if(entry)result[`cal_${index}_${suffixes[column]}`]=entry}));
   return JSON.stringify(result);
 }
+function templateMeasurements(rows:Record<string,string>[]){return rows.map(row=>({base:row.base||null,up:row.up||null,down:row.down||null,error:row.error||null,tolerance:row.tol||null,verification:row.check||null,reference:row.reference||null,refUp:row.ref_up||null,refDown:row.ref_down||null,refError:row.ref_error||null,refTolerance:row.ref_tol||null,refVerification:row.ref_check||null}))}
 function fileInput(bytes:ArrayBuffer,type:string,fileName:string){
   const data=`data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
   return type==="application/pdf"?{type:"input_file",filename:fileName,file_data:data}:{type:"input_image",image_url:data,detail:"high"};
@@ -196,6 +198,15 @@ export async function POST(request:Request){
         await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});
         const[conversation]=await updateRows<Record<string,any>>( "assistant_conversations",`id=eq.${id}`,{title:newTitle,draft:{...(result.conversation.draft||{}),titleLocked:true},updatedAt:new Date()});
         return Response.json({conversation,message:reply});
+      }
+      const requestsCalibrationTemplate=/\b(?:asigna|asignar|agrega|agregar|incluye|incluir|coloca|colocar|carga|cargar)\b[\s\S]{0,40}\b(?:tabla|calibraci[oó]n)\b|\btabla\s+de\s+calibraci[oó]n\b|\b(?:s[ií]|requiere|realiza|realizar)\b[\s\S]{0,35}\b(?:verificaci[oó]n|calibraci[oó]n)\b/i.test(content)||(Boolean(memory.calibrationVerified)&&/\b4\s+(?:filas|columnas)\b/i.test(content));
+      if(requestsCalibrationTemplate){
+        const equipmentId=Number(memory.activeEquipmentId||memory.equipmentId||result.conversation.equipmentId||0);if(!equipmentId){const reply="Primero necesito identificar el equipo del reporte para seleccionar su tabla de calibración.";await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});return Response.json({conversation:result.conversation,message:reply})}
+        const[equipment]=await selectRows<Record<string,any>>("equipment",`select=id,code,name&id=eq.${equipmentId}&limit=1`),template=calibrationTemplateForEquipment(equipment?.name);
+        if(!template){const reply=`El equipo ${equipment?.name||`#${equipmentId}`} no tiene una plantilla de calibración parametrizada. Las plantillas disponibles corresponden a Esferómetro, Uveómetro/UVómetro, Lensómetro, Autorefractómetro y Queratómetro.`;await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});return Response.json({conversation:result.conversation,message:reply})}
+        memory.calibrationVerified=true;memory.calibrationRowCount=template.rows.length;memory.calibrationMeasurements=templateMeasurements(template.rows);delete memory.pendingCalibration;
+        const reply=`Tabla de calibración “${template.title}” asignada automáticamente al ${equipment.name}. Cargué sus ${template.rows.length} filas y ${template.columns.length} columnas con los valores predeterminados; no necesitas dictarlos uno por uno. Puedes pedirme un ajuste específico o continuar con el reporte.`;
+        await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft:memory,equipmentId,updatedAt:new Date()});return Response.json({conversation,message:reply});
       }
       if(asksAboutCompletedWork(content)){
         if(memory.pendingAdminDraft?.intent==="none")delete memory.pendingAdminDraft;const reply=completedSummary(memory);await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft:memory,updatedAt:new Date()});return Response.json({conversation,message:reply});
