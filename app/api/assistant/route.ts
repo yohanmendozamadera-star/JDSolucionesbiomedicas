@@ -137,6 +137,8 @@ async function lookupCompanyByNit(nit:string){
 async function persistReport(conversation:any,draft:any,status:"pending"|"completed"){
   const equipmentId=Number(draft.equipmentId||conversation.equipmentId||0);if(!equipmentId)throw new Error("EQUIPMENT_REQUIRED");
   const [equipment]=await selectRows<Record<string,any>>("equipment",`select=*&id=eq.${equipmentId}&limit=1`);if(!equipment)throw new Error("EQUIPMENT_REQUIRED");
+  const template=calibrationTemplateForEquipment(equipment.name);
+  if(template){draft.calibrationVerified=true;draft.calibrationRowCount=template.rows.length;draft.calibrationMeasurements=templateMeasurements(template.rows)}
   if(status==="completed"&&(!draft.serviceType||!draft.serviceDate||!draft.summary||!draft.serviceDetail))throw new Error("REPORT_INCOMPLETE");
   if(status==="completed"&&draft.calibrationVerified&&(!draft.calibrationRowCount||!Array.isArray(draft.calibrationMeasurements)||draft.calibrationMeasurements.length<Number(draft.calibrationRowCount)))throw new Error("CALIBRATION_REQUIRED");
   const values={equipmentId,serviceType:draft.serviceType||"Pendiente",status,technician:DEFAULT_SERVICE_TECHNICIAN,summary:draft.summary||"Borrador creado desde el asistente técnico",observations:draft.observations,serviceValue:Number(draft.serviceValue||0),serviceDate:new Date(`${reportDate(draft.serviceDate)}T12:00:00-05:00`),startTime:draft.startTime,endTime:draft.endTime,clientPhone:draft.clientPhone,equipmentDescription:equipment.name,equipmentModel:equipment.model,equipmentBrand:equipment.brand,equipmentSerial:equipment.serialNumber,reportedFaultCode:draft.reportedFaultCode,foundFaultCode:draft.foundFaultCode,serviceDetail:draft.serviceDetail,calibrationVerified:Boolean(draft.calibrationVerified),calibrationMeasurements:calibrationJson(draft.calibrationMeasurements),calibrationEvidenceKey:draft.calibrationEvidenceKey,receivedBy:draft.receivedBy};
@@ -205,6 +207,12 @@ export async function POST(request:Request){
         const reply=`Listo. El chat quedó guardado como “${newTitle}” y mantendrá este nombre.`;
         await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});
         const[conversation]=await updateRows<Record<string,any>>( "assistant_conversations",`id=eq.${id}`,{title:newTitle,draft:{...(result.conversation.draft||{}),titleLocked:true},updatedAt:new Date()});
+        return Response.json({conversation,message:reply});
+      }
+      if(memory.pendingAction){
+        const reply=`Ya tengo la empresa y los demás datos de esta operación; no necesitas repetirlos.\n\nVista previa:\n${memory.pendingAction.summary}\n\nLa información está lista. Confirma la acción desde la tarjeta lateral para crear el registro, o cancélala si deseas corregir algo.`;
+        await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:reply});
+        const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft:memory,updatedAt:new Date()});
         return Response.json({conversation,message:reply});
       }
       if(/\b(?:no\s+veo|d[oó]nde\s+est[aá]|ya\s+se\s+public[oó]|se\s+cre[oó])\b[\s\S]{0,35}\b(?:informe|reporte)\b/i.test(content)){
