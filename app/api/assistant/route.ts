@@ -186,10 +186,13 @@ export async function POST(request:Request){
       await insertRow("assistant_messages",{conversationId:id,role:"user",content});
       const memory={...(result.conversation.draft||{})};
       if(/\b(?:crear?|crea|hacer?|haz|generar?)\b[\s\S]{0,35}\b(?:reporte|informe)\b|\b(?:reporte|informe)\b[\s\S]{0,35}\b(?:crear?|hacer?|generar?)\b/i.test(content)){
-        memory.workflow={...(memory.workflow||{}),reportRequested:true};
+        memory.workflow={...(memory.workflow||{}),reportRequested:true,...(/\b(?:tabla|calibraci[oó]n|verificaci[oó]n)\b/i.test(content)?{calibrationRequested:true}:{})};
         if(/ajustes? en la m[aá]quina/i.test(content))memory.serviceDetail=memory.serviceDetail||"Se realizaron ajustes en la máquina y se cambió el repuesto.";
         if(/cambi[oó] el repuesto/i.test(content))memory.observations=memory.observations||"Se realizaron ajustes en la máquina y se cambió el repuesto.";
         result.conversation.draft=memory;
+      }
+      if(memory.workflow?.calibrationRequested&&!Array.isArray(memory.calibrationMeasurements)){
+        const equipmentId=Number(memory.activeEquipmentId||memory.equipmentId||result.conversation.equipmentId||0);if(equipmentId){const[equipment]=await selectRows<Record<string,any>>("equipment",`select=id,name&id=eq.${equipmentId}&limit=1`),template=calibrationTemplateForEquipment(equipment?.name);if(template){memory.calibrationVerified=true;memory.calibrationRowCount=template.rows.length;memory.calibrationMeasurements=templateMeasurements(template.rows);result.conversation.draft=memory}}
       }
       const newTitle=requestedTitle(content);
       if(newTitle){
