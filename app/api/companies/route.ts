@@ -10,7 +10,7 @@ export async function GET() {
     readLocalEquipmentConfig(),
   ]);
   const result = await Promise.all(companyRows.map(async company => {
-    const equipmentRows = await selectRows<Record<string, any>>("equipment", `select=*&company_id=eq.${company.id}&order=registered_at.desc`);
+    const equipmentRows = await selectRows<Record<string, any>>("equipment", `select=*&company_id=eq.${company.id}&status=neq.inactive&order=registered_at.desc`);
     const nested = await Promise.all(equipmentRows.map(async item => ({
       ...item,
       planning: localConfig.equipment[String(item.id)] ?? {},
