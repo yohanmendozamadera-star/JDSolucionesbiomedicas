@@ -3,6 +3,7 @@ import { insertRow, selectRows, updateRows } from "../../../db/supabase";
 import { putFile } from "../../../db/file-storage";
 import { actionSummary, cleanPayload, executeAdminAction, interpretAdmin, isAdminRequest, readAdminAction } from "./admin-actions";
 import { subscriptionErrorResponse, subscriptionWriteAllowed } from "../../../db/subscription";
+import { DEFAULT_SERVICE_TECHNICIAN } from "../../../lib/service-defaults";
 
 const nullableString={type:["string","null"]},nullableInteger={type:["integer","null"]},nullableNumber={type:["number","null"]},nullableBoolean={type:["boolean","null"]};
 const calibrationKeys=["base","up","down","error","tolerance","verification","reference","refUp","refDown","refError","refTolerance","refVerification"];
@@ -128,9 +129,9 @@ async function lookupCompanyByNit(nit:string){
 async function persistReport(conversation:any,draft:any,status:"pending"|"completed"){
   const equipmentId=Number(draft.equipmentId||conversation.equipmentId||0);if(!equipmentId)throw new Error("EQUIPMENT_REQUIRED");
   const [equipment]=await selectRows<Record<string,any>>("equipment",`select=*&id=eq.${equipmentId}&limit=1`);if(!equipment)throw new Error("EQUIPMENT_REQUIRED");
-  if(status==="completed"&&(!draft.serviceType||!draft.serviceDate||!draft.technician||!draft.summary||!draft.serviceDetail))throw new Error("REPORT_INCOMPLETE");
+  if(status==="completed"&&(!draft.serviceType||!draft.serviceDate||!draft.summary||!draft.serviceDetail))throw new Error("REPORT_INCOMPLETE");
   if(status==="completed"&&draft.calibrationVerified&&(!draft.calibrationRowCount||!Array.isArray(draft.calibrationMeasurements)||draft.calibrationMeasurements.length<Number(draft.calibrationRowCount)))throw new Error("CALIBRATION_REQUIRED");
-  const values={equipmentId,serviceType:draft.serviceType||"Pendiente",status,technician:draft.technician||"Pendiente",summary:draft.summary||"Borrador creado desde el asistente técnico",observations:draft.observations,serviceValue:Number(draft.serviceValue||0),serviceDate:new Date(`${reportDate(draft.serviceDate)}T12:00:00-05:00`),startTime:draft.startTime,endTime:draft.endTime,clientPhone:draft.clientPhone,equipmentDescription:equipment.name,equipmentModel:equipment.model,equipmentBrand:equipment.brand,equipmentSerial:equipment.serialNumber,reportedFaultCode:draft.reportedFaultCode,foundFaultCode:draft.foundFaultCode,serviceDetail:draft.serviceDetail,calibrationVerified:Boolean(draft.calibrationVerified),calibrationMeasurements:calibrationJson(draft.calibrationMeasurements),calibrationEvidenceKey:draft.calibrationEvidenceKey,receivedBy:draft.receivedBy};
+  const values={equipmentId,serviceType:draft.serviceType||"Pendiente",status,technician:DEFAULT_SERVICE_TECHNICIAN,summary:draft.summary||"Borrador creado desde el asistente técnico",observations:draft.observations,serviceValue:Number(draft.serviceValue||0),serviceDate:new Date(`${reportDate(draft.serviceDate)}T12:00:00-05:00`),startTime:draft.startTime,endTime:draft.endTime,clientPhone:draft.clientPhone,equipmentDescription:equipment.name,equipmentModel:equipment.model,equipmentBrand:equipment.brand,equipmentSerial:equipment.serialNumber,reportedFaultCode:draft.reportedFaultCode,foundFaultCode:draft.foundFaultCode,serviceDetail:draft.serviceDetail,calibrationVerified:Boolean(draft.calibrationVerified),calibrationMeasurements:calibrationJson(draft.calibrationMeasurements),calibrationEvidenceKey:draft.calibrationEvidenceKey,receivedBy:draft.receivedBy};
   if(conversation.reportId){const[report]=await updateRows<Record<string,any>>("service_reports",`id=eq.${Number(conversation.reportId)}&status=neq.completed`,values);if(report)return report}
   const[last]=await selectRows<{id:number}>("service_reports","select=id&order=id.desc&limit=1");return insertRow<Record<string,any>>("service_reports",{...values,code:`SR${String((last?.id??0)+1).padStart(5,"0")}`});
 }
@@ -140,7 +141,7 @@ export async function POST(request:Request){
     const user=await requireUser(),multipart=request.headers.get("content-type")?.includes("multipart/form-data"),body:any=multipart?await request.formData():await request.json(),action=safe(multipart?body.get("action"):body.action),restricted=!(await subscriptionWriteAllowed(user,"assistant")).allowed;
     if(restricted&&["image","attachments","confirmCalibration","discardCalibration","confirmAdmin","cancelAdmin","save","finalize"].includes(action))return subscriptionErrorResponse();
     if(action==="create"){
-      const conversation=await insertRow<Record<string,any>>("assistant_conversations",{code:`CHAT-${Date.now().toString(36).toUpperCase()}`,title:"Nuevo reporte de servicio",createdBy:Number(user.id),draft:{}});
+      const conversation=await insertRow<Record<string,any>>("assistant_conversations",{code:`CHAT-${Date.now().toString(36).toUpperCase()}`,title:"Nuevo reporte de servicio",createdBy:Number(user.id),draft:{technician:DEFAULT_SERVICE_TECHNICIAN}});
       const greeting="Hola. Cuéntame para qué empresa y equipo realizaste el servicio; iré organizando el reporte contigo.";
       await insertRow("assistant_messages",{conversationId:conversation.id,role:"assistant",content:greeting});return Response.json({conversation,greeting},{status:201});
     }
@@ -223,7 +224,7 @@ export async function POST(request:Request){
       }
       const allMessages=[...result.messages,{role:"user",content}],companies=await selectRows<Record<string,any>>("companies","select=id,name,city,status&order=name.asc"),equipment=await selectRows<Record<string,any>>("equipment","select=id,company_id,name,brand,model,serial_number&order=name.asc");
       const catalog=companies.map(company=>({companyId:company.id,company:company.name,city:company.city,equipment:equipment.filter(item=>item.companyId===company.id)}));
-      const ai=await askOpenAI(result.conversation,allMessages,catalog),newFields=Object.fromEntries(Object.entries(ai.draft||{}).filter(([,value])=>value!==null&&value!=="")),draft={...(result.conversation.draft||{}),...newFields,...(ai.companyId?{companyId:ai.companyId}:{}),...(ai.equipmentId?{equipmentId:ai.equipmentId}:{})};
+      const ai=await askOpenAI(result.conversation,allMessages,catalog),newFields=Object.fromEntries(Object.entries(ai.draft||{}).filter(([,value])=>value!==null&&value!=="")),draft={...(result.conversation.draft||{}),...newFields,technician:DEFAULT_SERVICE_TECHNICIAN,...(ai.companyId?{companyId:ai.companyId}:{}),...(ai.equipmentId?{equipmentId:ai.equipmentId}:{})};
       let reply=ai.assistantReply,report:any=null,status="open";
       if(wantsDraftSave(content)||wantsFinalize(content)){
         if(restricted)return subscriptionErrorResponse();
