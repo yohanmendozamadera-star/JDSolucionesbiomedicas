@@ -55,6 +55,12 @@ function missingAdminFields(intent:string,p:any){
   const required=intent==="create_company"?[["companyName","nombre de la empresa"],["nit","NIT"],["representative","representante"],["phone","teléfono"],["email","correo"],["department","departamento"],["municipality","municipio"]]:intent==="create_equipment"?[["companyId","empresa"],["equipmentName","nombre del equipo"],["ownerName","propietario"],["location","ubicación"]]:intent==="create_expense"?[["expenseDate","fecha"],["category","categoría"],["description","descripción"],["amount","valor"]]:[];
   return required.filter(([key])=>!p?.[key]).map(([,label])=>label);
 }
+function companyTokens(value:unknown){return safe(value).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/optico|optica/g,"optica").replace(/[^a-z0-9]+/g," ").split(" ").filter(token=>token.length>2&&!['para','empresa','group','grupo'].includes(token))}
+async function enrichEquipmentCompany(payload:any,content:string){
+  if(payload.companyId)return payload;const companies=await selectRows<Record<string,any>>("companies","select=id,name,representative,department,municipality,city&order=name.asc"),wanted=companyTokens(payload.companyName||content);if(!wanted.length)return payload;
+  const ranked=companies.map(company=>{const tokens=companyTokens(company.name),score=wanted.filter(token=>tokens.includes(token)).length;return{company,score}}).sort((a,b)=>b.score-a.score),best=ranked[0];
+  if(!best||best.score<2||best.score===(ranked[1]?.score||0))return payload;const company=best.company,location=[company.municipality||company.city,company.department].filter(Boolean).join(", ");return{...payload,companyId:company.id,companyName:company.name,ownerName:payload.ownerName||company.representative||company.name,location:payload.location||location};
+}
 function completedActions(draft:any){return Array.isArray(draft?.completedActions)?draft.completedActions:[]}
 function rememberCompleted(draft:any,intent:string,executed:any){
   const entry={intent,id:executed.record?.id||null,code:executed.record?.code||null,name:executed.record?.name||null,message:executed.message,link:executed.link||null,completedAt:new Date().toISOString()};
@@ -230,7 +236,7 @@ export async function POST(request:Request){
       }
       const currentAdmin=result.conversation.draft?.pendingAdminDraft;
       if(isAdminRequest(content,currentAdmin)){
-        const interpreted=await interpretAdmin(content,currentAdmin),payload={...(currentAdmin?.payload||{}),...cleanPayload(interpreted.payload)},intent=interpreted.intent==="none"?(currentAdmin?.intent||"none"):interpreted.intent,draft={...(result.conversation.draft||{})};
+        const interpreted=await interpretAdmin(content,currentAdmin),intent=interpreted.intent==="none"?(currentAdmin?.intent||"none"):interpreted.intent,draft={...(result.conversation.draft||{})};let payload={...(currentAdmin?.payload||{}),...cleanPayload(interpreted.payload)};if(intent==="create_equipment")payload=await enrichEquipmentCompany(payload,content);
         const readResult=await readAdminAction(intent,payload,result.conversation,user);
         if(readResult){delete draft.pendingAdminDraft;draft.lastResultLink=readResult.link||null;await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:readResult.message});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:readResult.message,link:readResult.link})}
         if(restricted)return subscriptionErrorResponse();
