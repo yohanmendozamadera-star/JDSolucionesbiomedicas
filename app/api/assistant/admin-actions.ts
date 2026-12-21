@@ -26,7 +26,7 @@ export async function interpretAdmin(content:string,current:any){
   return openAI({model:process.env.OPENAI_MODEL||"gpt-4o-mini",instructions,input:content,text:{format:{type:"json_schema",name:"administrative_operation",strict:true,schema:operationSchema}},max_output_tokens:1800});
 }
 
-export function cleanPayload(payload:any){return Object.fromEntries(Object.entries(payload||{}).filter(([,value])=>value!==null&&value!==""))}
+export function cleanPayload(payload:any){return Object.fromEntries(Object.entries(payload||{}).filter(([,value])=>value!==null&&value!==""&&!(["null","undefined","n/a","na"].includes(safe(value).toLowerCase()))))}
 export function actionSummary(intent:string,p:any){
   if(intent==="create_company")return `Crear empresa ${p.companyName}\nNIT: ${p.nit}\nRepresentante: ${p.representative}\nContacto: ${p.phone} · ${p.email}\nUbicación: ${p.municipality}, ${p.department}`;
   if(intent==="update_company")return `Actualizar empresa ID ${p.companyId}\n${p.phone?`Teléfono: ${p.phone}\n`:""}${p.email?`Correo: ${p.email}\n`:""}${p.representative?`Representante: ${p.representative}`:""}`.trim();
@@ -62,7 +62,7 @@ export async function executeAdminAction(intent:string,p:any,user:any){
   }
   if(intent==="create_equipment"){
     const[company]=await selectRows<Record<string,any>>("companies",`select=id,name&id=eq.${Number(p.companyId)}&limit=1`);if(!company)throw new Error("COMPANY_REQUIRED");
-    const registered=await selectRows<Record<string,any>>("equipment",`select=*&company_id=eq.${company.id}&order=id.asc`),normalize=(value:unknown)=>safe(value).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"");
+    const registered=await selectRows<Record<string,any>>("equipment",`select=*&company_id=eq.${company.id}&status=neq.inactive&order=id.asc`),normalize=(value:unknown)=>safe(value).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"");
     const same=registered.filter(item=>normalize(item.name)===normalize(p.equipmentName)&&(!p.serialNumber||!item.serialNumber||normalize(item.serialNumber)===normalize(p.serialNumber)));
     if(same.length===1)return{message:`La hoja de vida ${same[0].code} ya existía para ${company.name}; se utilizará ese registro y no se creará un duplicado.`,link:`/api/equipment/${same[0].id}/pdf`,record:same[0],existing:true};
     const[last]=await selectRows<{id:number}>("equipment","select=id&order=id.desc&limit=1"),equipment=await insertRow<Record<string,any>>("equipment",{companyId:company.id,code:`HV-${String((last?.id||0)+1).padStart(5,"0")}`,name:p.equipmentName,brand:p.brand||null,model:p.model||null,serialNumber:p.serialNumber||null,location:p.location,ownerName:p.ownerName||company.name,purchaseDate:p.purchaseDate?new Date(`${p.purchaseDate}T12:00:00-05:00`):null,requiresMetrology:Boolean(p.requiresMetrology),calibrationFrequency:p.calibrationFrequency||null,evidenceKey:p.evidenceKey||null,technicalDocuments:JSON.stringify(p.sourceNote?[p.sourceNote]:[]),status:"operational",registeredAt:new Date()});return{message:`Hoja de vida ${equipment.code} creada para ${company.name}.`,link:`/api/equipment/${equipment.id}/pdf`,record:equipment};
