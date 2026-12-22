@@ -52,8 +52,8 @@ function enqueueAdminDraft(draft:any,next:any){
   draft.pendingAdminQueue=queue;
 }
 function missingAdminFields(intent:string,p:any){
-  const required=intent==="create_company"?[["companyName","nombre de la empresa"],["nit","NIT"],["representative","representante"],["phone","teléfono"],["email","correo"],["department","departamento"],["municipality","municipio"]]:intent==="create_equipment"?[["companyId","empresa"],["equipmentName","nombre del equipo"],["ownerName","propietario"],["location","ubicación"]]:intent==="create_expense"?[["expenseDate","fecha"],["category","categoría"],["description","descripción"],["amount","valor"]]:[];
-  return required.filter(([key])=>!p?.[key]).map(([,label])=>label);
+  const required=intent==="create_company"?[["companyName","nombre de la empresa"],["nit","NIT"],["representative","representante"],["phone","teléfono"],["email","correo"],["department","departamento"],["municipality","municipio"]]:intent==="create_equipment"?[["companyId","empresa"],["equipmentName","nombre del equipo"],["ownerName","propietario"],["location","ubicación"]]:intent==="create_expense"?[["expenseDate","fecha"],["category","categoría"],["description","descripción"],["amount","valor"]]:intent==="create_quotation"?[["companyName","empresa o cliente"],["customerNit","NIT"],["customerAddress","ubicación"],["contactName","contacto"],["phone","teléfono"],["email","correo"]]:[];
+  const missing=required.filter(([key])=>!p?.[key]).map(([,label])=>label);if(intent==="create_quotation"&&(!Array.isArray(p?.quotationItems)||!p.quotationItems.length))missing.push("productos o servicios con cantidad y precio");return missing;
 }
 function companyTokens(value:unknown){return safe(value).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/optico|optica/g,"optica").replace(/[^a-z0-9]+/g," ").split(" ").filter(token=>token.length>2&&!['para','empresa','group','grupo'].includes(token))}
 async function enrichEquipmentCompany(payload:any,content:string){
@@ -61,6 +61,11 @@ async function enrichEquipmentCompany(payload:any,content:string){
   let company=payload.companyId?companies.find(item=>Number(item.id)===Number(payload.companyId)):null;
   if(!company){const wanted=companyTokens(payload.companyName||content);if(!wanted.length)return payload;const ranked=companies.map(item=>{const tokens=companyTokens(item.name),score=wanted.filter(token=>tokens.includes(token)).length;return{company:item,score}}).sort((a,b)=>b.score-a.score),best=ranked[0];if(!best||best.score<1||best.score===(ranked[1]?.score||0))return payload;company=best.company}
   const location=[company.municipality||company.city,company.department].filter(Boolean).join(", ");return{...payload,companyId:company.id,companyName:company.name,ownerName:payload.ownerName||company.representative||company.name,location:payload.location||location};
+}
+async function enrichQuotationCustomer(payload:any,content:string){
+  const companies=await selectRows<Record<string,any>>("companies","select=id,name,nit,representative,phone,representative_email,department,municipality,city&order=name.asc");let company=payload.companyId?companies.find(item=>Number(item.id)===Number(payload.companyId)):null;
+  if(!company){const wanted=companyTokens(payload.companyName||content),ranked=companies.map(item=>{const tokens=companyTokens(item.name),score=wanted.filter(token=>tokens.includes(token)).length;return{company:item,score}}).sort((a,b)=>b.score-a.score),best=ranked[0];if(best&&best.score>0&&best.score!==(ranked[1]?.score||0))company=best.company}
+  if(!company)return payload;return{...payload,companyId:company.id,companyName:company.name,customerName:payload.customerName||company.representative||company.name,customerNit:payload.customerNit||company.nit,customerAddress:payload.customerAddress||[company.municipality||company.city,company.department].filter(Boolean).join(", "),contactName:payload.contactName||company.representative||company.name,phone:payload.phone||company.phone,email:payload.email||company.representativeEmail,validDays:payload.validDays||10,tax:payload.tax??0};
 }
 function normalizedEquipmentName(value:unknown){return safe(value).normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"")}
 async function existingEquipment(payload:any){
@@ -249,7 +254,7 @@ export async function POST(request:Request){
       }
       const currentAdmin=result.conversation.draft?.pendingAdminDraft;
       if(isAdminRequest(content,currentAdmin)){
-        const interpreted=await interpretAdmin(content,currentAdmin),intent=interpreted.intent==="none"?(currentAdmin?.intent||"none"):interpreted.intent,draft={...(result.conversation.draft||{})};let payload={...(currentAdmin?.payload||{}),...cleanPayload(interpreted.payload)};if(intent==="create_equipment")payload=await enrichEquipmentCompany(payload,content);
+        const interpreted=await interpretAdmin(content,currentAdmin),intent=interpreted.intent==="none"?(currentAdmin?.intent||"none"):interpreted.intent,draft={...(result.conversation.draft||{})};let payload={...(currentAdmin?.payload||{}),...cleanPayload(interpreted.payload)};if(intent==="create_equipment")payload=await enrichEquipmentCompany(payload,content);if(intent==="create_quotation")payload=await enrichQuotationCustomer(payload,content);
         const readResult=await readAdminAction(intent,payload,result.conversation,user);
         if(readResult){delete draft.pendingAdminDraft;draft.lastResultLink=readResult.link||null;await insertRow("assistant_messages",{conversationId:id,role:"assistant",content:readResult.message});const[conversation]=await updateRows<Record<string,any>>("assistant_conversations",`id=eq.${id}`,{draft,updatedAt:new Date()});return Response.json({conversation,message:readResult.message,link:readResult.link})}
         if(restricted)return subscriptionErrorResponse();
@@ -296,6 +301,7 @@ export async function POST(request:Request){
     if(message==="CALIBRATION_REQUIRED")return Response.json({error:"La verificación de calibración está marcada como Sí, pero faltan las filas de medición. Continúa el chat y registra cada medición antes de finalizar."},{status:400});
     if(message==="DUPLICATE_COMPANY")return Response.json({error:"Ya existe una empresa con ese nombre o NIT."},{status:409});
     if(message==="COMPANY_REQUIRED")return Response.json({error:"No se encontró la empresa indicada."},{status:400});
+    if(message==="QUOTATION_ITEMS_REQUIRED")return Response.json({error:"Agrega al menos un producto o servicio con cantidad y precio antes de crear la cotización."},{status:400});
     if(message==="COMPANY_UPDATE_REQUIRED")return Response.json({error:"Indica al menos un dato de la empresa que deba cambiar."},{status:400});
     if(message==="QUOTATION_REQUIRED")return Response.json({error:"No se encontró la cotización indicada."},{status:400});
     if(message==="QUOTATION_ITEMS_REQUIRED")return Response.json({error:"La cotización debe conservar al menos un producto o servicio."},{status:400});
