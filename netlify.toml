@@ -4,3 +4,6 @@
 
 [build.environment]
   NODE_VERSION = "22"
+
+[functions."subscription-reminders"]
+  schedule = "0 13 * * *"

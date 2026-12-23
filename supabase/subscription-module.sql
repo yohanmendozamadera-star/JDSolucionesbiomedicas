@@ -6,7 +6,7 @@ create table if not exists public.subscription_accounts (
   plan_name text not null,
   monthly_value bigint not null default 0,
   payment_day integer not null default 20 check (payment_day between 1 and 28),
-  grace_days integer not null default 5 check (grace_days between 0 and 30),
+  grace_days integer not null default 10 check (grace_days between 0 and 30),
   start_date date not null,
   billing_email text not null,
   concept text not null,
@@ -61,7 +61,7 @@ insert into public.subscription_accounts (
   account_key, account_name, plan_name, monthly_value, payment_day, grace_days,
   start_date, billing_email, concept, restricted_modules, discount_value, status_override
 ) values (
-  'jd-soluciones-biomedicas', 'JD Soluciones Biomédicas', 'Plan Profesional', 120000, 20, 5,
+  'jd-soluciones-biomedicas', 'JD Soluciones Biomédicas', 'Plan Profesional', 120000, 20, 10,
   '2026-11-20', 'jdsolucionesbiomedicas@outlook.com',
   'Suscripción mensual al servicio de plataforma web JD Soluciones',
   '["companies","invoices","agenda","assistant"]'::jsonb, 0, 'active'

@@ -37,7 +37,7 @@ function currentPeriod(config:SubscriptionConfig,today=isoBogota()){
   const from=`${year}-${String(month+1).padStart(2,"0")}-${String(Math.min(config.paymentDay,new Date(Date.UTC(year,month+1,0)).getUTCDate())).padStart(2,"0")}`;
   const next=new Date(Date.UTC(year,month+1,1)),nextPayment=Math.min(config.paymentDay,new Date(Date.UTC(next.getUTCFullYear(),next.getUTCMonth()+1,0)).getUTCDate());
   const nextFrom=`${next.getUTCFullYear()}-${String(next.getUTCMonth()+1).padStart(2,"0")}-${String(nextPayment).padStart(2,"0")}`;
-  const to=addDays(nextFrom,-1),generatedAt=addDays(from,-3),dueDate=from,restrictionDate=addDays(dueDate,config.graceDays+1);
+  const to=addDays(nextFrom,-1),generatedAt=addDays(from,-3),dueDate=from,restrictionDate=addDays(dueDate,config.graceDays);
   return{from,to,generatedAt,dueDate,restrictionDate};
 }
 
@@ -64,8 +64,20 @@ async function readRemote(accountKey:string):Promise<AccountData>{
 
 export async function getSubscription(accountKey:string){
   if(localMode()){const data=await readLocal(),account=data.accounts[accountKey]||data.accounts["jd-soluciones-biomedicas"];if(!account)throw new Error("SUBSCRIPTION_NOT_CONFIGURED");if(ensureCharge(account))await writeLocal(data);return{...account,...evaluateSubscription(account),localMode:true}}
-  const account=await readRemote(accountKey);return{...account,...evaluateSubscription(account),localMode:false};
+  let account=await readRemote(accountKey);const period=currentPeriod(account.config);
+  if(isoBogota()>=period.generatedAt&&!account.charges.some(c=>c.periodFrom===period.from)){
+    const value=Math.max(0,account.config.monthlyValue-account.config.discountValue),number=account.charges.length+1;
+    try{
+      await insertRow("subscription_charges",{id:`sub-${account.config.subscriptionId}-${period.from.slice(0,7)}`,subscriptionId:account.config.subscriptionId,reference:`SUB-${period.from.slice(0,4)}-${String(number).padStart(4,"0")}`,periodFrom:period.from,periodTo:period.to,generatedAt:period.generatedAt,dueDate:period.dueDate,restrictionDate:period.restrictionDate,concept:`${account.config.concept} — periodo del ${formatDate(period.from)} al ${formatDate(period.to)}.`,value,status:"pending"});
+      await insertRow("subscription_audit",{subscriptionId:account.config.subscriptionId,event:"charge_created",detail:`Cobro ${period.from} generado automáticamente.`,actor:"subscription_job"});
+    }catch(error){if(!String(error).includes("23505")&&!String(error).toLowerCase().includes("duplicate"))throw error}
+    account=await readRemote(accountKey);
+  }
+  return{...account,...evaluateSubscription(account),localMode:false};
 }
+
+export const subscriptionToday=isoBogota;
+export const subscriptionAddDays=addDays;
 
 export async function saveSubscriptionConfig(accountKey:string,changes:Partial<SubscriptionConfig>,actor:string){
   if(localMode()){const data=await readLocal(),account=data.accounts[accountKey]||data.accounts["jd-soluciones-biomedicas"];account.config={...account.config,...changes,accountKey:account.config.accountKey};account.audit.unshift({id:crypto.randomUUID(),event:"configuration_updated",detail:`Configuración actualizada por ${actor}.`,createdAt:new Date().toISOString()});await writeLocal(data);return getSubscription(account.config.accountKey)}
